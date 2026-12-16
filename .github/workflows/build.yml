@@ -6,11 +6,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract RAR archives
-        run: |
-          sudo apt-get update && sudo apt-get install -y unrar
-          unrar x -o+ gradle.rar
-          unrar x -o+ src.rar
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
