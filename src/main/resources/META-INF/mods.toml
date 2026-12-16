@@ -1,0 +1,30 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="colonyborderfix"
+version="1.0.0"
+displayName="Colony Border Fix"
+description='''Синхронизирует реальные серверные чанки MineColonies с картой JourneyMap.'''
+
+[[dependencies.colonyborderfix]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.colonyborderfix]]
+    modId="minecolonies"
+    mandatory=true
+    versionRange="[1.1.0,)"
+    ordering="AFTER"
+    side="BOTH"
+
+[[dependencies.colonyborderfix]]
+    modId="journeymap"
+    mandatory=true
+    versionRange="[5.9.0,)"
+    ordering="AFTER"
+    side="CLIENT"
