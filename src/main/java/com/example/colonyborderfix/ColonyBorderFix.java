@@ -42,8 +42,16 @@ public class ColonyBorderFix {
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            sendSyncToPlayer(player);
+       if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
+    player.getServer().execute(() -> sendSyncToPlayer(player));
+}
+
+// В методе sendSyncToPlayer при переборе чанков вокруг colony.getCenter():
+BlockPos checkPos = new BlockPos((cx << 4) + 8, 64, (cz << 4) + 8);
+if (!level.isLoaded(checkPos)) {
+    continue; // Пропускаем выгруженные чанки — сервер больше не будет зависать
+}
+IColony found = IColonyManager.getInstance().getColonyByPosFromWorld(level, checkPos);
         }
     }
 
