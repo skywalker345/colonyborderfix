@@ -25,7 +25,9 @@ public class ColonyBorderFix {
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(MOD_ID, "main"),
-            () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals
+            () -> PROTOCOL,
+            PROTOCOL::equals,
+            PROTOCOL::equals
     );
 
     private int tickCounter = 0;
@@ -36,26 +38,16 @@ public class ColonyBorderFix {
                 .decoder(SyncColonyChunksPacket::decode)
                 .consumerMainThread(SyncColonyChunksPacket::handle)
                 .add();
-
         MinecraftForge.EVENT_BUS.register(this);
     }
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-       if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
-    player.getServer().execute(() -> sendSyncToPlayer(player));
-}
-
-// В методе sendSyncToPlayer при переборе чанков вокруг colony.getCenter():
-BlockPos checkPos = new BlockPos((cx << 4) + 8, 64, (cz << 4) + 8);
-if (!level.isLoaded(checkPos)) {
-    continue; // Пропускаем выгруженные чанки — сервер больше не будет зависать
-}
-IColony found = IColonyManager.getInstance().getColonyByPosFromWorld(level, checkPos);
+        if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
+            player.getServer().execute(() -> sendSyncToPlayer(player));
         }
     }
 
-    // Периодическая ресинхронизация раз в 15 секунд (300 тиков), чтобы новые башни сразу появлялись на карте
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
@@ -73,15 +65,16 @@ IColony found = IColonyManager.getInstance().getColonyByPosFromWorld(level, chec
         List<SyncColonyChunksPacket.ColonyData> payload = new ArrayList<>();
 
         for (IColony colony : colonies) {
-            // Получаем актуальный набор чанков, закреплённых за колонией на сервере
             Set<ChunkPos> claimed = new HashSet<>();
-            // Проверяем чанки в радиусе границ колонии через серверный менеджер (источник истины для /mc colony info)
             ChunkPos center = new ChunkPos(colony.getCenter());
-            int searchRadius = 40; // при необходимости увеличьте под размер вашей империи
+            int searchRadius = 40;
 
             for (int dx = -searchRadius; dx <= searchRadius; dx++) {
                 for (int dz = -searchRadius; dz <= searchRadius; dz++) {
                     ChunkPos pos = new ChunkPos(center.x + dx, center.z + dz);
+                    if (!level.hasChunk(pos.x, pos.z)) {
+                        continue;
+                    }
                     IColony owner = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos.getWorldPosition());
                     if (owner != null && owner.getID() == colony.getID()) {
                         claimed.add(pos);
