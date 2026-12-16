@@ -25,6 +25,6 @@ description='''Синхронизирует реальные серверные 
 [[dependencies.colonyborderfix]]
     modId="journeymap"
     mandatory=true
-    versionRange="[5.9.0,)"
+    versionRange="[1.0.0,)"
     ordering="AFTER"
     side="CLIENT"
