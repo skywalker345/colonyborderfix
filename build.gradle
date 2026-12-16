@@ -118,13 +118,17 @@ repositories {
             includeGroup "curse.maven"
         }
     }
+    maven {
+        name = "JourneyMap (Public)"
+        url = "https://jm.gserv.me/repository/maven-public/"
+    }
 }
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.3.0'
 
     compileOnly fg.deobf("curse.maven:minecolonies-245506:9770027")
-    compileOnly fg.deobf("curse.maven:journeymap-32274:10140829")
+    compileOnly group: 'info.journeymap', name: 'journeymap-api', version: '1.20-1.9-SNAPSHOT', changing: true
 }
 // Example for how to get properties into the manifest for reading at runtime.
 tasks.named('jar', Jar).configure {
