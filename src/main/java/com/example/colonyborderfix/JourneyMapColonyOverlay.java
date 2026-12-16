@@ -1,5 +1,6 @@
 package com.example.colonyborderfix;
 
+import journeymap.client.api.model.MapPolygonWithHoles;
 import journeymap.client.api.ClientPlugin;
 import journeymap.client.api.IClientAPI;
 import journeymap.client.api.IClientPlugin;
@@ -62,10 +63,9 @@ public class JourneyMapColonyOverlay implements IClientPlugin {
 
             // PolygonHelper объединяет смежные чанки в цельные полигоны без внутренних разрывов
             Set<ChunkPos> chunkSet = new HashSet<>(colony.chunks());
-            List<MapPolygon> polygons = PolygonHelper.createChunksPolygon(chunkSet, 64);
-
-            int index = 0;
-            for (MapPolygon poly : polygons) {
+List<MapPolygonWithHoles> polygons = PolygonHelper.createChunksPolygon(chunkSet, 64);
+int index = 0;
+for (MapPolygonWithHoles poly : polygons) {
                 PolygonOverlay overlay = new PolygonOverlay(
                         ColonyBorderFix.MOD_ID,
                         "colony_" + colony.id() + "_" + (index++),
