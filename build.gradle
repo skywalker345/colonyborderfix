@@ -30,7 +30,7 @@ repositories {
 
 dependencies {
     compileOnly 'curse.maven:minecolonies-245506:5969994'
-    compileOnly 'info.journeymap:journeymap-api-neo:1.21.1-2.0.0-SNAPSHOT'
+    compileOnly 'info.journeymap:journeymap-api-neoforge:2.0.0-1.21.1-SNAPSHOT'
 }
 
 tasks.withType(JavaCompile).configureEach {
