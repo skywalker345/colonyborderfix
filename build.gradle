@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'curse.maven:minecolonies-245506:5969994'
+    compileOnly 'curse.maven:minecolonies-245506:10369528'
     compileOnly 'info.journeymap:journeymap-api-neoforge:2.0.0-1.21.1-SNAPSHOT'
 }
 
