@@ -2,15 +2,22 @@ package com.example.colonyborderfix;
 
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
+import com.mojang.brigadier.CommandDispatcher;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -18,17 +25,27 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 @Mod(ColonyBorderFix.MOD_ID)
 public class ColonyBorderFix {
     public static final String MOD_ID = "colonyborderfix";
-    // Жёсткое соответствие: 1 чанк -> 1 ID колонии (исключает любые наложения)
+    // 1 чанк -> 1 ID колонии (исключает наложения на границах)
     private static final Map<ChunkPos, Integer> CHUNK_OWNER = new ConcurrentHashMap<>();
+    // Очередь восстановления привязки чанков внутри MineColonies
+    private static final Queue> RESTORE_QUEUE = new ConcurrentLinkedQueue<>();
+
     private int tickCounter = 0;
+    private int restoreClaimed = 0;
+    private int restoreSkipped = 0;
+    private int restoreFailed = 0;
+    private boolean restoreActive = false;
+    private static boolean loggedClaimError = false;
 
     public ColonyBorderFix(IEventBus modEventBus) {
         modEventBus.addListener(this::registerPayloads);
@@ -50,6 +67,67 @@ public class ColonyBorderFix {
     }
 
     @SubscribeEvent
+    public void onRegisterCommands(RegisterCommandsEvent event) {
+        CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
+        dispatcher.register(Commands.literal("colonyborderfix")
+                .requires(source -> source.hasPermission(2))
+                .then(Commands.literal("restore")
+                        .executes(ctx -> startRestore(ctx.getSource())))
+                .then(Commands.literal("status")
+                        .executes(ctx -> showStatus(ctx.getSource())))
+        );
+    }
+
+    private int startRestore(CommandSourceStack source) {
+        if (CHUNK_OWNER.isEmpty()) {
+            source.sendFailure(Component.literal("Кэш colonyborderfix_chunks.txt пуст — восстанавливать нечего."));
+            return 0;
+        }
+        RESTORE_QUEUE.clear();
+        RESTORE_QUEUE.addAll(CHUNK_OWNER.entrySet());
+        restoreClaimed = 0;
+        restoreSkipped = 0;
+        restoreFailed = 0;
+        restoreActive = true;
+        loggedClaimError = false;
+
+        int total = RESTORE_QUEUE.size();
+        source.sendSuccess(() -> Component.literal(
+                "[ColonyBorderFix] Запущено восстановление " + total + " чанков в MineColonies. Следите за прогрессом в консоли."
+        ), true);
+        return 1;
+    }
+
+    private int showStatus(CommandSourceStack source) {
+        ServerLevel level = source.getServer().overworld();
+        int total = CHUNK_OWNER.size();
+        int loadedOwned = 0;
+        int loadedUnclaimed = 0;
+        int unloaded = 0;
+
+        for (Map.Entry<ChunkPos, Integer> entry : CHUNK_OWNER.entrySet()) {
+            ChunkPos pos = entry.getKey();
+            if (!level.hasChunk(pos.x, pos.z)) {
+                unloaded++;
+                continue;
+            }
+            IColony owner = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos.getWorldPosition());
+            if (owner != null) {
+                loadedOwned++;
+            } else {
+                loadedUnclaimed++;
+            }
+        }
+
+        final String msg = String.format(
+                "[ColonyBorderFix] В кэше: %d чанков | Загружено (привязано): %d | Загружено (НИЧЬИ): %d | Не загружено: %d | В очереди: %d",
+                total, loadedOwned, loadedUnclaimed, unloaded, RESTORE_QUEUE.size()
+        );
+        source.sendSuccess(() -> Component.literal(msg), false);
+        return 1;
+    }
+
+    @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
             player.getServer().execute(() ->
@@ -60,21 +138,89 @@ public class ColonyBorderFix {
 
     @SubscribeEvent
     public void onServerTick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+
+        // Обработка очереди восстановления чанков (25 чанков за тик)
+        if (restoreActive) {
+            ServerLevel level = server.overworld();
+            int processed = 0;
+            while (processed < 25 && !RESTORE_QUEUE.isEmpty()) {
+                Map.Entry<ChunkPos, Integer> entry = RESTORE_QUEUE.poll();
+                if (entry == null) break;
+                processed++;
+
+                ChunkPos pos = entry.getKey();
+                int colonyId = entry.getValue();
+
+                IColony existing = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos.getWorldPosition());
+                if (existing != null) {
+                    restoreSkipped++;
+                    continue;
+                }
+
+                if (claimChunkInMineColonies(level, colonyId, pos)) {
+                    restoreClaimed++;
+                } else {
+                    restoreFailed++;
+                }
+            }
+
+            if (RESTORE_QUEUE.isEmpty()) {
+                restoreActive = false;
+                String summary = String.format(
+                        "[ColonyBorderFix] Восстановление завершено! Привязано: %d | Пропущено (уже заняты): %d | Ошибок: %d",
+                        restoreClaimed, restoreSkipped, restoreFailed
+                );
+                server.getPlayerList().broadcastSystemMessage(Component.literal(summary), false);
+                scanAndSync(level, server.getPlayerList().getPlayers());
+            }
+        }
+
         if (++tickCounter < 200) return;
         tickCounter = 0;
 
-        MinecraftServer server = event.getServer();
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         if (players.isEmpty()) return;
 
         scanAndSync(server.overworld(), players);
     }
 
+    private static boolean claimChunkInMineColonies(ServerLevel level, int colonyId, ChunkPos pos) {
+        try {
+            // Принудительно подгружаем чанк, чтобы записать в него привязку
+            level.getChunk(pos.x, pos.z);
+            BlockPos centerPos = pos.getMiddleBlockPosition(64);
+
+            // Попытка 1: через ChunkDataHelper.claimColonyChunks (основной метод MineColonies)
+            Class<?> helperClass = Class.forName("com.minecolonies.core.util.ChunkDataHelper");
+            for (Method method : helperClass.getMethods()) {
+                if (!method.getName().equals("claimColonyChunks")) continue;
+                Class<?>[] params = method.getParameterTypes();
+                // Сигнатура: (Level, boolean, int, BlockPos, int, BlockPos)
+                if (params.length == 6
+                        && Level.class.isAssignableFrom(params[0])
+                        && params[1] == boolean.class
+                        && params[2] == int.class
+                        && params[3] == BlockPos.class
+                        && params[4] == int.class
+                        && params[5] == BlockPos.class) {
+                    method.invoke(null, level, true, colonyId, centerPos, 0, BlockPos.ZERO);
+                    return IColonyManager.getInstance().getColonyByPosFromWorld(level, centerPos) != null;
+                }
+            }
+        } catch (Throwable t) {
+            if (!loggedClaimError) {
+                loggedClaimError = true;
+                System.err.println("[ColonyBorderFix] Не удалось вызвать ChunkDataHelper.claimColonyChunks: " + t.getMessage());
+            }
+        }
+        return false;
+    }
+
     private static void scanAndSync(ServerLevel level, List<ServerPlayer> recipients) {
         List<IColony> colonies = IColonyManager.getInstance().getColonies(level);
         boolean updated = false;
 
-        // 1. Сканируем загруженные чанки вокруг ратуш
         for (IColony colony : colonies) {
             ChunkPos center = new ChunkPos(colony.getCenter());
             int radius = 64;
@@ -92,7 +238,6 @@ public class ColonyBorderFix {
             }
         }
 
-        // 2. Сканируем загруженные чанки вокруг игроков (приоритет у текущего владельца MineColonies)
         for (ServerPlayer p : level.players()) {
             ChunkPos pPos = p.chunkPosition();
             for (int dx = -16; dx <= 16; dx++) {
@@ -112,7 +257,6 @@ public class ColonyBorderFix {
             saveCache(level.getServer());
         }
 
-        // 3. Группируем чанки строго по одному владельцу
         Map<Integer, List<ChunkPos>> grouped = new HashMap<>();
         for (Map.Entry<ChunkPos, Integer> entry : CHUNK_OWNER.entrySet()) {
             grouped.computeIfAbsent(entry.getValue(), k -> new ArrayList<>()).add(entry.getKey());
@@ -159,19 +303,4 @@ public class ColonyBorderFix {
     private static void loadCache(MinecraftServer server) {
         try {
             Path path = getCachePath(server);
-            if (!Files.exists(path)) return;
-            CHUNK_OWNER.clear();
-            for (String line : Files.readAllLines(path)) {
-                String[] parts = line.split(":");
-                if (parts.length == 3) {
-                    int id = Integer.parseInt(parts[0]);
-                    int x = Integer.parseInt(parts[1]);
-                    int z = Integer.parseInt(parts[2]);
-                    // При дубле в файле сохраняется только одна запись на чанк
-                    CHUNK_OWNER.put(new ChunkPos(x, z), id);
-                }
-            }
-        } catch (Exception ignored) {
-        }
-    }
-}
+            if (!Files
