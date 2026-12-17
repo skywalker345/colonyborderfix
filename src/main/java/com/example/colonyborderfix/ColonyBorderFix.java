@@ -26,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Mod(ColonyBorderFix.MOD_ID)
 public class ColonyBorderFix {
     public static final String MOD_ID = "colonyborderfix";
-    private static final Map<Integer, Set<ChunkPos>> KNOWN_CHUNKS = new ConcurrentHashMap<>();
+    // Жёсткое соответствие: 1 чанк -> 1 ID колонии (исключает любые наложения)
+    private static final Map<ChunkPos, Integer> CHUNK_OWNER = new ConcurrentHashMap<>();
     private int tickCounter = 0;
 
     public ColonyBorderFix(IEventBus modEventBus) {
@@ -73,23 +74,25 @@ public class ColonyBorderFix {
         List<IColony> colonies = IColonyManager.getInstance().getColonies(level);
         boolean updated = false;
 
+        // 1. Сканируем загруженные чанки вокруг ратуш
         for (IColony colony : colonies) {
-            Set<ChunkPos> cached = KNOWN_CHUNKS.computeIfAbsent(colony.getID(), k -> ConcurrentHashMap.newKeySet());
             ChunkPos center = new ChunkPos(colony.getCenter());
             int radius = 64;
 
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     ChunkPos pos = new ChunkPos(center.x + dx, center.z + dz);
-                    if (cached.contains(pos) || !level.hasChunk(pos.x, pos.z)) continue;
+                    if (!level.hasChunk(pos.x, pos.z)) continue;
                     IColony owner = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos.getWorldPosition());
-                    if (owner != null && owner.getID() == colony.getID()) {
-                        if (cached.add(pos)) updated = true;
+                    if (owner != null) {
+                        Integer prev = CHUNK_OWNER.put(pos, owner.getID());
+                        if (!Objects.equals(prev, owner.getID())) updated = true;
                     }
                 }
             }
         }
 
+        // 2. Сканируем загруженные чанки вокруг игроков (приоритет у текущего владельца MineColonies)
         for (ServerPlayer p : level.players()) {
             ChunkPos pPos = p.chunkPosition();
             for (int dx = -16; dx <= 16; dx++) {
@@ -98,8 +101,8 @@ public class ColonyBorderFix {
                     if (!level.hasChunk(pos.x, pos.z)) continue;
                     IColony owner = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos.getWorldPosition());
                     if (owner != null) {
-                        Set<ChunkPos> cached = KNOWN_CHUNKS.computeIfAbsent(owner.getID(), k -> ConcurrentHashMap.newKeySet());
-                        if (cached.add(pos)) updated = true;
+                        Integer prev = CHUNK_OWNER.put(pos, owner.getID());
+                        if (!Objects.equals(prev, owner.getID())) updated = true;
                     }
                 }
             }
@@ -109,9 +112,15 @@ public class ColonyBorderFix {
             saveCache(level.getServer());
         }
 
+        // 3. Группируем чанки строго по одному владельцу
+        Map<Integer, List<ChunkPos>> grouped = new HashMap<>();
+        for (Map.Entry<ChunkPos, Integer> entry : CHUNK_OWNER.entrySet()) {
+            grouped.computeIfAbsent(entry.getValue(), k -> new ArrayList<>()).add(entry.getKey());
+        }
+
         List<SyncColonyChunksPacket.ColonyData> payload = new ArrayList<>();
         for (IColony colony : colonies) {
-            Set<ChunkPos> chunks = KNOWN_CHUNKS.getOrDefault(colony.getID(), Collections.emptySet());
+            List<ChunkPos> chunks = grouped.getOrDefault(colony.getID(), Collections.emptyList());
             Integer teamColor = colony.getTeamColonyColor().getColor();
             int color = (teamColor != null) ? teamColor : 0xAA0000;
 
@@ -119,7 +128,7 @@ public class ColonyBorderFix {
                     colony.getID(),
                     colony.getName(),
                     color,
-                    new ArrayList<>(chunks)
+                    chunks
             ));
         }
 
@@ -138,10 +147,9 @@ public class ColonyBorderFix {
             Path path = getCachePath(server);
             Files.createDirectories(path.getParent());
             List<String> lines = new ArrayList<>();
-            for (Map.Entry<Integer, Set<ChunkPos>> entry : KNOWN_CHUNKS.entrySet()) {
-                for (ChunkPos pos : entry.getValue()) {
-                    lines.add(entry.getKey() + ":" + pos.x + ":" + pos.z);
-                }
+            for (Map.Entry<ChunkPos, Integer> entry : CHUNK_OWNER.entrySet()) {
+                ChunkPos pos = entry.getKey();
+                lines.add(entry.getValue() + ":" + pos.x + ":" + pos.z);
             }
             Files.write(path, lines);
         } catch (Exception ignored) {
@@ -152,14 +160,15 @@ public class ColonyBorderFix {
         try {
             Path path = getCachePath(server);
             if (!Files.exists(path)) return;
-            KNOWN_CHUNKS.clear();
+            CHUNK_OWNER.clear();
             for (String line : Files.readAllLines(path)) {
                 String[] parts = line.split(":");
                 if (parts.length == 3) {
                     int id = Integer.parseInt(parts[0]);
                     int x = Integer.parseInt(parts[1]);
                     int z = Integer.parseInt(parts[2]);
-                    KNOWN_CHUNKS.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet()).add(new ChunkPos(x, z));
+                    // При дубле в файле сохраняется только одна запись на чанк
+                    CHUNK_OWNER.put(new ChunkPos(x, z), id);
                 }
             }
         } catch (Exception ignored) {
