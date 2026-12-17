@@ -2,22 +2,21 @@ package com.example.colonyborderfix;
 
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.server.ServerStartedEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.network.NetworkDirection;
-import net.minecraftforge.network.NetworkRegistry;
-import net.minecraftforge.network.PacketDistributor;
-import net.minecraftforge.network.simple.SimpleChannel;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,25 +26,21 @@ import java.util.concurrent.ConcurrentHashMap;
 @Mod(ColonyBorderFix.MOD_ID)
 public class ColonyBorderFix {
     public static final String MOD_ID = "colonyborderfix";
-    private static final String PROTOCOL = "1";
-
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation(MOD_ID, "main"),
-            () -> PROTOCOL,
-            PROTOCOL::equals,
-            PROTOCOL::equals
-    );
-
     private static final Map<Integer, Set<ChunkPos>> KNOWN_CHUNKS = new ConcurrentHashMap<>();
     private int tickCounter = 0;
 
-    public ColonyBorderFix() {
-        CHANNEL.messageBuilder(SyncColonyChunksPacket.class, 0, NetworkDirection.PLAY_TO_CLIENT)
-                .encoder(SyncColonyChunksPacket::encode)
-                .decoder(SyncColonyChunksPacket::decode)
-                .consumerMainThread(SyncColonyChunksPacket::handle)
-                .add();
-        MinecraftForge.EVENT_BUS.register(this);
+    public ColonyBorderFix(IEventBus modEventBus) {
+        modEventBus.addListener(this::registerPayloads);
+        NeoForge.EVENT_BUS.register(this);
+    }
+
+    private void registerPayloads(RegisterPayloadHandlersEvent event) {
+        PayloadRegistrar registrar = event.registrar("1");
+        registrar.playToClient(
+                SyncColonyChunksPacket.TYPE,
+                SyncColonyChunksPacket.STREAM_CODEC,
+                SyncColonyChunksPacket::handle
+        );
     }
 
     @SubscribeEvent
@@ -56,15 +51,14 @@ public class ColonyBorderFix {
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
-            player.getServer().execute(() -> {
-                scanAndSync(player.serverLevel(), Collections.singletonList(player));
-            });
+            player.getServer().execute(() ->
+                    scanAndSync(player.serverLevel(), Collections.singletonList(player))
+            );
         }
     }
 
     @SubscribeEvent
-    public void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
+    public void onServerTick(ServerTickEvent.Post event) {
         if (++tickCounter < 200) return;
         tickCounter = 0;
 
@@ -72,8 +66,7 @@ public class ColonyBorderFix {
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         if (players.isEmpty()) return;
 
-        ServerLevel overworld = server.overworld();
-        scanAndSync(overworld, players);
+        scanAndSync(server.overworld(), players);
     }
 
     private static void scanAndSync(ServerLevel level, List<ServerPlayer> recipients) {
@@ -119,9 +112,8 @@ public class ColonyBorderFix {
         List<SyncColonyChunksPacket.ColonyData> payload = new ArrayList<>();
         for (IColony colony : colonies) {
             Set<ChunkPos> chunks = KNOWN_CHUNKS.getOrDefault(colony.getID(), Collections.emptySet());
-            int color = colony.getTeamColonyColor().getColor() != null
-                    ? colony.getTeamColonyColor().getColor()
-                    : 0xAA0000;
+            Integer teamColor = colony.getTeamColonyColor().getColor();
+            int color = (teamColor != null) ? teamColor : 0xAA0000;
 
             payload.add(new SyncColonyChunksPacket.ColonyData(
                     colony.getID(),
@@ -131,8 +123,9 @@ public class ColonyBorderFix {
             ));
         }
 
+        SyncColonyChunksPacket packet = new SyncColonyChunksPacket(payload);
         for (ServerPlayer target : recipients) {
-            CHANNEL.send(PacketDistributor.PLAYER.with(() -> target), new SyncColonyChunksPacket(payload));
+            PacketDistributor.sendToPlayer(target, packet);
         }
     }
 
