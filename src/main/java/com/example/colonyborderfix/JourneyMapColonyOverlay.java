@@ -1,30 +1,31 @@
 package com.example.colonyborderfix;
 
-import journeymap.client.api.model.MapPolygonWithHoles;
+import com.mojang.logging.LogUtils;
 import journeymap.client.api.ClientPlugin;
 import journeymap.client.api.IClientAPI;
 import journeymap.client.api.IClientPlugin;
 import journeymap.client.api.display.PolygonOverlay;
 import journeymap.client.api.event.ClientEvent;
-import journeymap.client.api.model.MapPolygon;
+import journeymap.client.api.model.MapPolygonWithHoles;
 import journeymap.client.api.model.ShapeProperties;
 import journeymap.client.api.util.PolygonHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import org.slf4j.Logger;
 
 import java.util.*;
 
 @ClientPlugin
 public class JourneyMapColonyOverlay implements IClientPlugin {
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static IClientAPI jmAPI;
     private static List<SyncColonyChunksPacket.ColonyData> cachedColonies = Collections.emptyList();
 
     @Override
     public void initialize(IClientAPI api) {
         jmAPI = api;
-        // Подписываемся на событие загрузки карты
         api.subscribe(getModId(), EnumSet.of(ClientEvent.Type.MAPPING_STARTED));
     }
 
@@ -46,13 +47,15 @@ public class JourneyMapColonyOverlay implements IClientPlugin {
     }
 
     public static void redraw() {
-        if (jmAPI == null || Minecraft.getInstance().level == null) return;
+        final Minecraft mc = Minecraft.getInstance();
+        if (jmAPI == null || mc.level == null) return;
 
         jmAPI.removeAll(ColonyBorderFix.MOD_ID);
-        ResourceKey<Level> dimension = Minecraft.getInstance().level.dimension();
+        final ResourceKey<Level> dimension = mc.level.dimension();
+        final String currentDimId = dimension.location().toString();
 
         for (SyncColonyChunksPacket.ColonyData colony : cachedColonies) {
-            if (colony.chunks().isEmpty()) continue;
+            if (colony.chunks().isEmpty() || !currentDimId.equals(colony.dimension())) continue;
 
             ShapeProperties shapeProps = new ShapeProperties()
                     .setStrokeColor(colony.color())
@@ -61,11 +64,10 @@ public class JourneyMapColonyOverlay implements IClientPlugin {
                     .setFillColor(colony.color())
                     .setFillOpacity(0.28f);
 
-            // PolygonHelper объединяет смежные чанки в цельные полигоны без внутренних разрывов
             Set<ChunkPos> chunkSet = new HashSet<>(colony.chunks());
-List<MapPolygonWithHoles> polygons = PolygonHelper.createChunksPolygon(chunkSet, 64);
-int index = 0;
-for (MapPolygonWithHoles poly : polygons) {
+            List<MapPolygonWithHoles> polygons = PolygonHelper.createChunksPolygon(chunkSet, 64);
+            int index = 0;
+            for (MapPolygonWithHoles poly : polygons) {
                 PolygonOverlay overlay = new PolygonOverlay(
                         ColonyBorderFix.MOD_ID,
                         "colony_" + colony.id() + "_" + (index++),
@@ -77,7 +79,7 @@ for (MapPolygonWithHoles poly : polygons) {
                 try {
                     jmAPI.show(overlay);
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    LOGGER.error("Failed to display JourneyMap overlay for colony {}", colony.id(), e);
                 }
             }
         }
