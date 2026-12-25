@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 public class SyncColonyChunksPacket {
-    public record ColonyData(int id, String name, int color, List<ChunkPos> chunks) {}
+    public record ColonyData(int id, String dimension, String name, int color, List<ChunkPos> chunks) {}
 
     private final List<ColonyData> colonies;
 
@@ -21,6 +21,7 @@ public class SyncColonyChunksPacket {
         buf.writeInt(msg.colonies.size());
         for (ColonyData data : msg.colonies) {
             buf.writeInt(data.id());
+            buf.writeUtf(data.dimension());
             buf.writeUtf(data.name());
             buf.writeInt(data.color());
             buf.writeInt(data.chunks().size());
@@ -35,6 +36,7 @@ public class SyncColonyChunksPacket {
         List<ColonyData> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             int id = buf.readInt();
+            String dimension = buf.readUtf();
             String name = buf.readUtf();
             int color = buf.readInt();
             int chunkCount = buf.readInt();
@@ -42,15 +44,13 @@ public class SyncColonyChunksPacket {
             for (int j = 0; j < chunkCount; j++) {
                 chunks.add(buf.readChunkPos());
             }
-            list.add(new ColonyData(id, name, color, chunks));
+            list.add(new ColonyData(id, dimension, name, color, chunks));
         }
         return new SyncColonyChunksPacket(list);
     }
 
     public static void handle(SyncColonyChunksPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> {
-            JourneyMapColonyOverlay.updateColonies(msg.colonies);
-        });
+        ctx.get().enqueueWork(() -> JourneyMapColonyOverlay.updateColonies(msg.colonies));
         ctx.get().setPacketHandled(true);
     }
 }
