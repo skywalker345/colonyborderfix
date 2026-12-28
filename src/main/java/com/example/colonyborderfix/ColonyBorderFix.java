@@ -3,7 +3,6 @@ package com.example.colonyborderfix;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.mojang.logging.LogUtils;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -11,18 +10,20 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.level.ChunkEvent;
-import net.minecraftforge.event.server.ServerStartedEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.network.NetworkDirection;
-import net.minecraftforge.network.NetworkRegistry;
-import net.minecraftforge.network.PacketDistributor;
-import net.minecraftforge.network.simple.SimpleChannel;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.loading.FMLEnvironment;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.ChunkEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.slf4j.Logger;
 
 import java.nio.file.Files;
@@ -38,13 +39,6 @@ public class ColonyBorderFix {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String PROTOCOL = "2";
 
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation(MOD_ID, "main"),
-            () -> PROTOCOL,
-            PROTOCOL::equals,
-            PROTOCOL::equals
-    );
-
     // dimensionId -> (colonyId -> set of chunks)
     private static final Map<String, Map<Integer, Set<ChunkPos>>> KNOWN_CHUNKS = new ConcurrentHashMap<>();
     private static boolean serverStarted = false;
@@ -52,25 +46,38 @@ public class ColonyBorderFix {
     private static boolean syncDirty = false;
     private int tickCounter = 0;
 
-    public ColonyBorderFix() {
-        CHANNEL.messageBuilder(SyncColonyChunksPacket.class, 0, NetworkDirection.PLAY_TO_CLIENT)
-                .encoder(SyncColonyChunksPacket::encode)
-                .decoder(SyncColonyChunksPacket::decode)
-                .consumerMainThread(SyncColonyChunksPacket::handle)
-                .add();
-        MinecraftForge.EVENT_BUS.register(this);
+    public ColonyBorderFix(final IEventBus modEventBus) {
+        modEventBus.addListener(this::registerPayloads);
+        NeoForge.EVENT_BUS.register(this);
+    }
+
+    private void registerPayloads(final RegisterPayloadHandlersEvent event) {
+        final PayloadRegistrar registrar = event.registrar(PROTOCOL);
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            registrar.playToClient(
+                    SyncColonyChunksPacket.TYPE,
+                    SyncColonyChunksPacket.STREAM_CODEC,
+                    ClientPayloadHandler::handle
+            );
+        } else {
+            // На выделенном сервере не ссылаемся на клиентские классы JourneyMap
+            registrar.playToClient(
+                    SyncColonyChunksPacket.TYPE,
+                    SyncColonyChunksPacket.STREAM_CODEC,
+                    (payload, ctx) -> {}
+            );
+        }
     }
 
     @SubscribeEvent
-    public void onServerStarted(ServerStartedEvent event) {
+    public void onServerStarted(final ServerStartedEvent event) {
         final MinecraftServer server = event.getServer();
         loadCache(server);
-        serverStarted = true;
+        tickCounter = 0;
 
-        // Восстанавливаем/закрепляем стартовый радиус каждой колонии во всех измерениях
-        for (ServerLevel level : server.getAllLevels()) {
+        for (final ServerLevel level : server.getAllLevels()) {
             final String dimId = level.dimension().location().toString();
-            for (IColony colony : IColonyManager.getInstance().getColonies(level)) {
+            for (final IColony colony : IColonyManager.getInstance().getColonies(level)) {
                 ColonyChunkReclaimer.ensureInitialColonyTerritory(
                         level,
                         colony,
@@ -89,18 +96,23 @@ public class ColonyBorderFix {
         if (cacheDirty) {
             saveCache(server);
         }
+        serverStarted = true;
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
+    public void onServerStopping(final ServerStoppingEvent event) {
         serverStarted = false;
         if (cacheDirty) {
             saveCache(event.getServer());
         }
+        KNOWN_CHUNKS.clear();
+        cacheDirty = false;
+        syncDirty = false;
+        tickCounter = 0;
     }
 
     @SubscribeEvent
-    public void onChunkLoad(ChunkEvent.Load event) {
+    public void onChunkLoad(final ChunkEvent.Load event) {
         if (!serverStarted) return;
         if (!(event.getLevel() instanceof ServerLevel level) || !(event.getChunk() instanceof LevelChunk chunk)) {
             return;
@@ -115,7 +127,7 @@ public class ColonyBorderFix {
     }
 
     @SubscribeEvent
-    public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
+    public void onPlayerLogin(final PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
             player.getServer().execute(() ->
                     sendSyncForLevel(player.serverLevel(), Collections.singletonList(player)));
@@ -123,7 +135,7 @@ public class ColonyBorderFix {
     }
 
     @SubscribeEvent
-    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+    public void onPlayerChangedDimension(final PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && player.getServer() != null) {
             player.getServer().execute(() ->
                     sendSyncForLevel(player.serverLevel(), Collections.singletonList(player)));
@@ -131,8 +143,7 @@ public class ColonyBorderFix {
     }
 
     @SubscribeEvent
-    public void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
+    public void onServerTick(final ServerTickEvent.Post event) {
         if (++tickCounter < 200) return;
         tickCounter = 0;
 
@@ -144,7 +155,7 @@ public class ColonyBorderFix {
         if (!syncDirty) return;
         syncDirty = false;
 
-        for (ServerLevel level : server.getAllLevels()) {
+        for (final ServerLevel level : server.getAllLevels()) {
             final List<ServerPlayer> levelPlayers = level.players();
             if (!levelPlayers.isEmpty()) {
                 sendSyncForLevel(level, levelPlayers);
@@ -152,12 +163,11 @@ public class ColonyBorderFix {
         }
     }
 
-    private static boolean updateChunkCache(String dimId, ChunkPos pos, int ownerId) {
+    private static boolean updateChunkCache(final String dimId, final ChunkPos pos, final int ownerId) {
         final Map<Integer, Set<ChunkPos>> byColony = KNOWN_CHUNKS.computeIfAbsent(dimId, k -> new ConcurrentHashMap<>());
         boolean changed = false;
 
-        // Удаляем чанк у прежних владельцев, если он освободился или перешёл к другой колонии
-        for (Map.Entry<Integer, Set<ChunkPos>> entry : byColony.entrySet()) {
+        for (final Map.Entry<Integer, Set<ChunkPos>> entry : byColony.entrySet()) {
             if (entry.getKey() != ownerId && entry.getValue().remove(pos)) {
                 changed = true;
             }
@@ -172,7 +182,7 @@ public class ColonyBorderFix {
         return changed;
     }
 
-    private static void sendSyncForLevel(ServerLevel level, List<ServerPlayer> recipients) {
+    private static void sendSyncForLevel(final ServerLevel level, final List<ServerPlayer> recipients) {
         if (recipients.isEmpty()) return;
 
         final String dimId = level.dimension().location().toString();
@@ -180,7 +190,7 @@ public class ColonyBorderFix {
         final List<IColony> colonies = IColonyManager.getInstance().getColonies(level);
 
         final List<SyncColonyChunksPacket.ColonyData> payload = new ArrayList<>(colonies.size());
-        for (IColony colony : colonies) {
+        for (final IColony colony : colonies) {
             final Set<ChunkPos> chunks = byColony.getOrDefault(colony.getID(), Collections.emptySet());
             final int color = colony.getTeamColonyColor().getColor() != null
                     ? colony.getTeamColonyColor().getColor()
@@ -196,44 +206,45 @@ public class ColonyBorderFix {
         }
 
         final SyncColonyChunksPacket packet = new SyncColonyChunksPacket(payload);
-        for (ServerPlayer target : recipients) {
-            CHANNEL.send(PacketDistributor.PLAYER.with(() -> target), packet);
+        for (final ServerPlayer target : recipients) {
+            PacketDistributor.sendToPlayer(target, packet);
         }
     }
 
-    private static Path getCachePath(MinecraftServer server) {
+    private static Path getCachePath(final MinecraftServer server) {
         return server.getWorldPath(LevelResource.ROOT).resolve("data").resolve("colonyborderfix_chunks.txt");
     }
 
-    private static void saveCache(MinecraftServer server) {
+    private static void saveCache(final MinecraftServer server) {
         try {
             final Path path = getCachePath(server);
             Files.createDirectories(path.getParent());
             final List<String> lines = new ArrayList<>();
-            for (Map.Entry<String, Map<Integer, Set<ChunkPos>>> dimEntry : KNOWN_CHUNKS.entrySet()) {
+            for (final Map.Entry<String, Map<Integer, Set<ChunkPos>>> dimEntry : KNOWN_CHUNKS.entrySet()) {
                 final String dimId = dimEntry.getKey();
-                for (Map.Entry<Integer, Set<ChunkPos>> colonyEntry : dimEntry.getValue().entrySet()) {
-                    for (ChunkPos pos : colonyEntry.getValue()) {
-                        // Разделитель "|", так как в ResourceLocation есть ":"
+                for (final Map.Entry<Integer, Set<ChunkPos>> colonyEntry : dimEntry.getValue().entrySet()) {
+                    for (final ChunkPos pos : colonyEntry.getValue()) {
                         lines.add(dimId + "|" + colonyEntry.getKey() + "|" + pos.x + "|" + pos.z);
                     }
                 }
             }
             Files.write(path, lines);
             cacheDirty = false;
-        } catch (Exception e) {
+        } catch (final Exception e) {
             LOGGER.error("Failed to save ColonyBorderFix chunk cache", e);
         }
     }
 
-    private static void loadCache(MinecraftServer server) {
+    private static void loadCache(final MinecraftServer server) {
+        KNOWN_CHUNKS.clear();
+        cacheDirty = false;
+        syncDirty = false;
         try {
             final Path path = getCachePath(server);
             if (!Files.exists(path)) return;
-            KNOWN_CHUNKS.clear();
             final String defaultDim = Level.OVERWORLD.location().toString();
 
-            for (String line : Files.readAllLines(path)) {
+            for (final String line : Files.readAllLines(path)) {
                 if (line.isBlank()) continue;
                 final String[] pipeParts = line.split("\\|");
                 if (pipeParts.length == 4) {
@@ -246,7 +257,6 @@ public class ColonyBorderFix {
                             .computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet())
                             .add(new ChunkPos(x, z));
                 } else {
-                    // Совместимость со старым форматом "id:x:z"
                     final String[] colonParts = line.split(":");
                     if (colonParts.length == 3) {
                         final int id = Integer.parseInt(colonParts[0]);
@@ -259,7 +269,7 @@ public class ColonyBorderFix {
                     }
                 }
             }
-        } catch (Exception e) {
+        } catch (final Exception e) {
             LOGGER.error("Failed to load ColonyBorderFix chunk cache", e);
         }
     }
