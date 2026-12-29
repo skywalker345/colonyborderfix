@@ -4,7 +4,6 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.claim.IChunkClaimData;
 import com.minecolonies.api.util.ColonyUtils;
-import com.minecolonies.core.MineColonies;
 import com.minecolonies.core.colony.Colony;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -25,6 +24,8 @@ import static com.minecolonies.api.util.constant.ColonyManagerConstants.NO_COLON
  * (ChunkDataHelper + ChunkClaimData) с защитой от потери владельца.
  */
 public final class ColonyChunkReclaimer {
+    private static final int DEFAULT_INITIAL_COLONY_SIZE = 4;
+
     private ColonyChunkReclaimer() {
     }
 
@@ -147,7 +148,7 @@ public final class ColonyChunkReclaimer {
             final boolean loadMissingChunks,
             final BiConsumer<ChunkPos, Integer> onResolved
     ) {
-        final int range = MineColonies.getConfig().getServer().initialColonySize.get();
+        final int range = getInitialColonySize();
         if (range <= 0) {
             return 0;
         }
@@ -204,5 +205,31 @@ public final class ColonyChunkReclaimer {
         }
 
         return null;
+    }
+
+    // Хелпер для чтения initialColonySize без прямой зависимости от com.ldtteam.common.config.Configurations
+    private static int getInitialColonySize() {
+        try {
+            final Class<?> mineColoniesClass = Class.forName("com.minecolonies.core.MineColonies");
+            final Object config = mineColoniesClass.getMethod("getConfig").invoke(null);
+            if (config == null) {
+                return DEFAULT_INITIAL_COLONY_SIZE;
+            }
+            final Object serverConfig = config.getClass().getMethod("getServer").invoke(config);
+            if (serverConfig == null) {
+                return DEFAULT_INITIAL_COLONY_SIZE;
+            }
+            final Object sizeValue = serverConfig.getClass().getField("initialColonySize").get(serverConfig);
+            if (sizeValue == null) {
+                return DEFAULT_INITIAL_COLONY_SIZE;
+            }
+            final Object result = sizeValue.getClass().getMethod("get").invoke(sizeValue);
+            if (result instanceof Number num) {
+                return num.intValue();
+            }
+        } catch (final ReflectiveOperationException | RuntimeException ignored) {
+            // Если структура конфига отличается — используем резервное значение
+        }
+        return DEFAULT_INITIAL_COLONY_SIZE;
     }
 }
