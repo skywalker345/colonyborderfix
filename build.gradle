@@ -39,14 +39,33 @@ tasks.withType(JavaCompile).configureEach {
 tasks.register('printJmApi') {
     doLast {
         def jmJar = configurations.compileClasspath.find { it.name.contains('journeymap-api') }
-        if (jmJar != null) {
-            println "JAR: ${jmJar.name}"
-            zipTree(jmJar).visit { details ->
-                if (!details.isDirectory() && details.path.endsWith('.class')) {
-                    println details.path
-                }
-            }
+        if (jmJar == null) {
+            println 'journeymap-api JAR not found'
+            return
         }
+        println "JAR: ${jmJar.name}"
+        def javap = new File(System.getProperty('java.home'), 'bin/javap').absolutePath
+        def classes = [
+            'journeymap.JourneyMapAPI',
+            'journeymap.api.v2.common.IJourneyMapPlugin',
+            'journeymap.api.v2.common.JourneyMapPlugin',
+            'journeymap.api.v2.client.JourneyMapPlugin',
+            'journeymap.api.v2.client.IClientPlugin',
+            'journeymap.api.v2.client.IClientAPI',
+            'journeymap.api.v2.common.event.ClientEventRegistry',
+            'journeymap.api.v2.common.event.impl.Event',
+            'journeymap.api.v2.client.event.MappingEvent',
+            'journeymap.api.v2.client.event.MappingEvent$Stage',
+            'journeymap.api.v2.client.event.ClientEvent',
+            'journeymap.api.v2.client.display.PolygonOverlay',
+            'journeymap.api.v2.client.model.ShapeProperties',
+            'journeymap.api.v2.client.util.PolygonHelper'
+        ]
+        def proc = new ProcessBuilder([javap, '-cp', jmJar.absolutePath] + classes)
+            .redirectErrorStream(true)
+            .start()
+        print proc.inputStream.getText('UTF-8')
+        proc.waitFor()
     }
 }
 tasks.named('compileJava') {
