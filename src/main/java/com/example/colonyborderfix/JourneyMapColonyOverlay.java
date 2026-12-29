@@ -1,33 +1,29 @@
 package com.example.colonyborderfix;
 
 import com.mojang.logging.LogUtils;
-import journeymap.client.api.ClientPlugin;
-import journeymap.client.api.IClientAPI;
-import journeymap.client.api.IClientPlugin;
-import journeymap.client.api.display.PolygonOverlay;
-import journeymap.client.api.event.ClientEvent;
-import journeymap.client.api.model.MapPolygonWithHoles;
-import journeymap.client.api.model.ShapeProperties;
-import journeymap.client.api.util.PolygonHelper;
-import net.minecraft.client.Minecraft;
+import journeymap.api.v2.client.IClientAPI;
+import journeymap.api.v2.client.IClientPlugin;
+import journeymap.api.v2.client.JourneyMapPlugin;
+import journeymap.api.v2.client.display.PolygonOverlay;
+import journeymap.api.v2.client.event.MappingEvent;
+import journeymap.api.v2.client.model.MapPolygonWithHoles;
+import journeymap.api.v2.client.model.ShapeProperties;
+import journeymap.api.v2.client.util.PolygonHelper;
+import journeymap.api.v2.common.event.ClientEventRegistry;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.level.ChunkPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import org.slf4j.Logger;
 
-import java.util.*;
+import java.util.List;
 
-@ClientPlugin
+@JourneyMapPlugin(apiVersion = IClientAPI.API_VERSION)
 public class JourneyMapColonyOverlay implements IClientPlugin {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static IClientAPI jmAPI;
-    private static List<SyncColonyChunksPacket.ColonyData> cachedColonies = Collections.emptyList();
 
-    @Override
-    public void initialize(IClientAPI api) {
-        jmAPI = api;
-        api.subscribe(getModId(), EnumSet.of(ClientEvent.Type.MAPPING_STARTED));
-    }
+    private static volatile IClientAPI jmAPI;
+    private static volatile List<SyncColonyChunksPacket.ColonyData> cachedColonies = List.of();
 
     @Override
     public String getModId() {
@@ -35,51 +31,62 @@ public class JourneyMapColonyOverlay implements IClientPlugin {
     }
 
     @Override
-    public void onEvent(ClientEvent event) {
-        if (event.type == ClientEvent.Type.MAPPING_STARTED) {
-            redraw();
+    public void initialize(final IClientAPI api) {
+        jmAPI = api;
+        ClientEventRegistry.MAPPING_EVENT.subscribe(getModId(), this::onMappingEvent);
+    }
+
+    private void onMappingEvent(final MappingEvent event) {
+        if (event.getStage() == MappingEvent.Stage.MAPPING_STARTED) {
+            renderAll();
+        } else if (event.getStage() == MappingEvent.Stage.MAPPING_STOPPED && jmAPI != null) {
+            jmAPI.removeAll(ColonyBorderFix.MOD_ID);
         }
     }
 
-    public static void updateColonies(List<SyncColonyChunksPacket.ColonyData> colonies) {
-        cachedColonies = colonies;
-        redraw();
+    public static void updateColonies(final List<SyncColonyChunksPacket.ColonyData> colonies) {
+        cachedColonies = colonies != null ? List.copyOf(colonies) : List.of();
+        renderAll();
     }
 
-    public static void redraw() {
-        final Minecraft mc = Minecraft.getInstance();
-        if (jmAPI == null || mc.level == null) return;
+    private static synchronized void renderAll() {
+        if (jmAPI == null) {
+            return;
+        }
 
         jmAPI.removeAll(ColonyBorderFix.MOD_ID);
-        final ResourceKey<Level> dimension = mc.level.dimension();
-        final String currentDimId = dimension.location().toString();
 
-        for (SyncColonyChunksPacket.ColonyData colony : cachedColonies) {
-            if (colony.chunks().isEmpty() || !currentDimId.equals(colony.dimension())) continue;
+        for (final SyncColonyChunksPacket.ColonyData colony : cachedColonies) {
+            if (colony.chunks() == null || colony.chunks().isEmpty()) {
+                continue;
+            }
 
-            ShapeProperties shapeProps = new ShapeProperties()
-                    .setStrokeColor(colony.color())
-                    .setStrokeWidth(2.0f)
+            final ResourceLocation dimId = ResourceLocation.tryParse(colony.dimension());
+            if (dimId == null) {
+                continue;
+            }
+            final ResourceKey<Level> dimension = ResourceKey.create(Registries.DIMENSION, dimId);
+
+            final int rgb = colony.color() & 0xFFFFFF;
+            final ShapeProperties shapeProps = new ShapeProperties()
+                    .setStrokeColor(rgb)
                     .setStrokeOpacity(0.9f)
-                    .setFillColor(colony.color())
-                    .setFillOpacity(0.28f);
+                    .setStrokeWidth(2.0f)
+                    .setFillColor(rgb)
+                    .setFillOpacity(0.25f);
 
-            Set<ChunkPos> chunkSet = new HashSet<>(colony.chunks());
-            List<MapPolygonWithHoles> polygons = PolygonHelper.createChunksPolygon(chunkSet, 64);
-            int index = 0;
-            for (MapPolygonWithHoles poly : polygons) {
-                PolygonOverlay overlay = new PolygonOverlay(
+            final List<MapPolygonWithHoles> polygons = PolygonHelper.createChunksPolygon(colony.chunks(), 64);
+            for (final MapPolygonWithHoles poly : polygons) {
+                final PolygonOverlay overlay = new PolygonOverlay(
                         ColonyBorderFix.MOD_ID,
-                        "colony_" + colony.id() + "_" + (index++),
                         dimension,
                         shapeProps,
                         poly
                 );
-                overlay.setLabel(colony.name());
                 try {
                     jmAPI.show(overlay);
-                } catch (Exception e) {
-                    LOGGER.error("Failed to display JourneyMap overlay for colony {}", colony.id(), e);
+                } catch (final Exception e) {
+                    LOGGER.warn("Failed to show JourneyMap overlay for colony {}", colony.id(), e);
                 }
             }
         }
